@@ -395,6 +395,41 @@ async function sendDailySummaryFromDb() {
 // update: status, delivered_at from Aramex's own timestamp, the last update
 // text (courier_status), and a "needs call" flag when Aramex reports a
 // problem. Telegram gets each status change.
+// Bosta "consignee ranking": the customer's delivery success rate across all
+// Bosta merchants, looked up by phone (the same call Bosta's create-order page
+// makes). Saved on the order (bosta_ranking) so the dashboard can show it
+// without exposing anything publicly. Uses the server's BOSTA_API_KEY.
+function egPhoneIntl(phone) {
+  const d = String(phone || '').replace(/[٠-٩]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x0660 + 48)).replace(/\D/g, '');
+  const local = d.startsWith('20') && d.length === 12 ? d.slice(2) : d.startsWith('0') ? d.slice(1) : d;
+  return /^1\d{9}$/.test(local) ? '+20' + local : null;
+}
+async function bostaRanking(phone) {
+  const intl = egPhoneIntl(phone);
+  if (!intl) return { error: 'bad phone' };
+  const url = `${BOSTA_BASE_URL}/consignee/ranking?phone=${encodeURIComponent(intl)}&includeRejectedDeliveries=true`;
+  const r = await fetch(url, { headers: { Authorization: BOSTA_API_KEY, Accept: 'application/json' } });
+  const d = await r.json().catch(() => null);
+  if (!r.ok || !d || d.success === false) return { error: (d && (d.message || d.error)) || `HTTP ${r.status}`, httpStatus: r.status };
+  return { data: d.data ?? null };
+}
+async function fillBostaRankings(limit = 15) {
+  if (!BOSTA_API_KEY) return { skipped: 'no BOSTA_API_KEY' };
+  const since = new Date(Date.now() - 21 * 86400000).toISOString();
+  const rows = await sbGet(`orders?select=id,code,phone&bosta_ranking_at=is.null&status=neq.Cancelled&created_at=gte.${since}&order=created_at.desc&limit=${limit}`);
+  const out = { checked: 0, ok: 0, errors: [] };
+  for (const o of rows) {
+    out.checked++;
+    let res;
+    try { res = await bostaRanking(o.phone); } catch (e) { res = { error: e.message }; }
+    if (res.error) out.errors.push(`${o.code}: ${res.error}`); else out.ok++;
+    await sbPatch(o.id, { bosta_ranking: res, bosta_ranking_at: new Date().toISOString() });
+    // Stop early if the key isn't allowed: don't stamp every order with the same error.
+    if (res.httpStatus === 401 || res.httpStatus === 403) break;
+  }
+  return out;
+}
+
 async function runAramexSync() {
   if (!aramexConfigured()) return { skipped: 'Aramex settings missing' };
   const orders = await sbGet("orders?select=id,code,status,phone,customer_name,city,total,ship_code,delivered_at,courier_status,needs_call,warehouse_confirmed,shipping_label_url&courier=eq.aramex&ship_code=not.is.null&status=not.in.(Cancelled)&limit=1000");
@@ -1200,6 +1235,7 @@ export default async function handler(req, res) {
   // Track every open Aramex order and move its status. Bosta's sync below
   // only runs when BOSTA_SYNC=1 (we stopped working with Bosta).
   const aramexOut = await runAramexSync().catch(e => ({ error: e.message }));
+  aramexOut.bostaRanking = await fillBostaRankings().catch(e => ({ error: e.message }));
   if (process.env.BOSTA_SYNC !== '1' || !BOSTA_API_KEY) {
     if (alsoSummary) { try { await sendDailySummaryFromDb(); aramexOut.summary = true; } catch (e) { console.warn('daily-summary failed', e.message); } }
     console.log('sync-status aramex', JSON.stringify(aramexOut).slice(0, 3000));
