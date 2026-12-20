@@ -414,6 +414,10 @@ async function bostaRanking(phone) {
   return { data: d.data ?? null };
 }
 async function fillBostaRankings(limit = 15) {
+  // Off until Bosta lets our API key call /consignee/ranking (it currently
+  // answers "Invalid authorization token or API key" — dashboard logins only).
+  // Turn on with the Vercel env var BOSTA_RANKING=1 once Bosta enables it.
+  if (process.env.BOSTA_RANKING !== '1') return { skipped: 'BOSTA_RANKING off' };
   if (!BOSTA_API_KEY) return { skipped: 'no BOSTA_API_KEY' };
   const since = new Date(Date.now() - 21 * 86400000).toISOString();
   const rows = await sbGet(`orders?select=id,code,phone&bosta_ranking_at=is.null&status=neq.Cancelled&created_at=gte.${since}&order=created_at.desc&limit=${limit}`);
