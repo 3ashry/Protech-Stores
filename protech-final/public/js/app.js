@@ -2292,6 +2292,28 @@ function phoneCell(o) {
     ? line(o.second_phone, '<span style="font-size:11px;color:var(--muted)">2nd: </span>') : '');
 }
 
+// Bosta "customer success rate" (checked on Bosta's create-order page by
+// Claude in Chrome or by hand via bosta-check.html), saved in bosta_ranking.
+function bostaRankBadge(o) {
+  const r = o && o.bosta_ranking;
+  if (!r || r.error || !r.level || r.level === 'unknown') return '';
+  const map = {
+    high:   ['b-success', '🟢 Bosta: high'],
+    medium: ['b-warning', '🟡 Bosta: medium'],
+    low:    ['b-danger',  '🔴 Bosta: LOW success ⚠️'],
+    new:    ['b-gray',    '⚪ Bosta: new customer'],
+  };
+  const m = map[r.level]; if (!m) return '';
+  return ` <span class="badge ${m[0]}" title="${esc(r.text || '')}">${m[1]}</span>`;
+}
+function updateBostaCheckLink() {
+  const el = document.getElementById('bosta-check-count'); if (!el) return;
+  const since = Date.now() - 14 * 86400000;
+  const n = new Set((cache.orders || []).filter(o => o.status !== 'Cancelled' && !o.bosta_ranking_at
+    && Date.parse(o.created_at || 0) >= since).map(o => String(o.phone || '').replace(/\D/g, '').slice(-10))).size;
+  el.textContent = n ? ` (${n})` : '';
+}
+
 // ── ORDERS ──
 function renderOrders() {
   const prevCount = parseInt(sessionStorage.getItem("protech_order_count") || "0");
@@ -2306,6 +2328,7 @@ function renderOrders() {
   // deleted, and they're still excluded from all money calcs. "Hide cancelled"
   // removes them from view, except a post-prep cancellation the prep center
   // hasn't acknowledged yet (flagged "DO NOT SHIP"), which always shows.
+  updateBostaCheckLink();
   const hideCancelled = !!document.getElementById('orders-hide-cancelled')?.checked;
   let visibleOrders = cache.orders.filter(o => !hideCancelled || o.status !== 'Cancelled' || isPostPrepCancelled(o));
   // Free-text search — matches against every field the user is likely
@@ -2331,7 +2354,7 @@ function renderOrders() {
     : '';
   document.getElementById('orders-tbody').innerHTML = visibleOrders.length ? visibleOrders.map(o => `
     <tr${o.status === 'Awaiting Action' ? ' style="background:#fff4f4"' : (o.status === 'Cancelled' && !isPostPrepCancelled(o) ? ' style="background:#f6f6f6;opacity:.7"' : '')}>
-      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${cashCycleBadge(o)}</td>
+      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${cashCycleBadge(o)}</td>
       <td><strong>${esc(o.customer_name)}</strong></td>
       <td>${phoneCell(o)}</td>
       <td>EGP ${fmt(o.total)}</td>
