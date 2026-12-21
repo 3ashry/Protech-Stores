@@ -5,7 +5,7 @@
 // - Never auto-sets Returned or Cancelled (you do those manually), and skips orders already
 //   Returned/Cancelled or returned-to-stock.
 // - Tries to read the actual shipping fee from Bosta's pricing if present (usually empty).
-import { tgNotifyStatusChange, tgSendDailySummary, tgConfigured } from './_telegram.js';
+import { tgNotifyStatusChange, tgSendDailySummary, tgConfigured, tgNotifyBostaLow } from './_telegram.js';
 import { aramexCall, aramexErrors, aramexEnvStatus, aramexConfigured, aramexBaseUrl, aramexTrack, aramexStatusOf, aramexStatusFromHistory, aramexLoginShape, aramexLabel } from './_aramex.js';
 
 // Vercel: tell the platform we need the full function-duration window.
@@ -514,6 +514,29 @@ export default async function handler(req, res) {
   // ?action=aramex-track&awb=<number> — read-only: the Aramex tracking history
   // of ONE of our own shipments (must exist in orders) and the status the sync
   // derives from it. Same information as Aramex's public tracking page.
+  // ?action=bosta-low-alert — called by a database trigger when an order's
+  // Bosta check is saved as LOW. The body is only a hint: the order is re-read
+  // from the database and alerted at most once (bosta_low_alerted_at), so a
+  // forged call can't send a false alert or repeat one.
+  if (action === 'bosta-low-alert') {
+    const id = String((req.body && (req.body.record?.id || req.body.id)) || req.query?.id || '').slice(0, 64);
+    if (!id) return res.status(400).json({ error: 'id required' });
+    const rows = await sbGet(`orders?id=eq.${encodeURIComponent(id)}&select=id,code,customer_name,phone,city,total,status,bosta_ranking,bosta_low_alerted_at&limit=1`);
+    const o = rows[0];
+    if (!o) return res.status(404).json({ error: 'not found' });
+    if (!o.bosta_ranking || o.bosta_ranking.level !== 'low') return res.status(200).json({ ok: true, skipped: 'not low' });
+    if (o.bosta_low_alerted_at) return res.status(200).json({ ok: true, skipped: 'already alerted' });
+    // Claim first (only one caller wins), then send.
+    const claim = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(id)}&bosta_low_alerted_at=is.null`, {
+      method: 'PATCH',
+      headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify({ bosta_low_alerted_at: new Date().toISOString() }),
+    });
+    const claimed = await claim.json().catch(() => []);
+    if (!Array.isArray(claimed) || !claimed.length) return res.status(200).json({ ok: true, skipped: 'already alerted' });
+    const tg = await tgNotifyBostaLow(o).catch(e => ({ ok: false, error: e.message }));
+    return res.status(200).json({ ok: true, alerted: o.code, telegram: !!(tg && tg.ok) });
+  }
   if (action === 'aramex-track') {
     const awb = String(req.query?.awb || '').replace(/\D/g, '').slice(0, 20);
     if (!awb) return res.status(400).json({ error: 'awb required' });

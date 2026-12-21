@@ -119,6 +119,28 @@ export async function tgNotifyOrder({ orderId, customerName, phone, city, addres
   return tgSend(text, { inlineKeyboard: newOrderButtons({ phone, orderId, customerName }) });
 }
 
+// Bosta says this customer's delivery success rate is LOW (saved by the
+// Claude-in-Chrome check on bosta-check.html). Full ping, with call /
+// WhatsApp / dashboard buttons, so the order can be confirmed before shipping.
+export async function tgNotifyBostaLow(order) {
+  if (!tgConfigured()) return { ok: false, error: 'not configured' };
+  const r = order.bosta_ranking || {};
+  const text = [
+    `🔴 <b>عميل تقييمه ضعيف على بوسطة</b>`,
+    r.text ? `📝 <i>${esc(String(r.text).slice(0, 200))}</i>` : '',
+    ``,
+    `🆔 <code>${esc(order.code || order.id || '')}</code>`,
+    order.customer_name ? `👤 ${esc(order.customer_name)}` : '',
+    order.phone ? `📱 <code>${esc(order.phone)}</code>` : '',
+    order.city ? `📍 ${esc(order.city)}` : '',
+    order.total ? `💰 ${esc(money(order.total))} ج.م` : '',
+    order.status ? `📦 الحالة: ${esc(order.status)}` : '',
+    ``,
+    `⚠️ كلم العميل وأكد الطلب قبل الشحن`,
+  ].filter(Boolean).join('\n');
+  return tgSend(text, { inlineKeyboard: statusButtons({ phone: order.phone, orderId: order.id }) });
+}
+
 // Status-change alert. Called from sync-status.js whenever an order flips
 // to a new status. `from`/`to` are the human-facing status strings we
 // already use in the dashboard (Delivered, Returned, Heading to Customer, …).
