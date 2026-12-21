@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Bosta check — Protech</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --brand:#F26A21;
+          --hi:#16a34a; --mid:#d97706; --lo:#dc2626; --new:#64748b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:14px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header a { color:var(--brand); font-size:14px; }
+  .count { font-size:13px; color:var(--muted); }
+  .wrap { max-width:980px; margin:0 auto; padding:16px; }
+  .help { background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:10px; padding:10px 12px; font-size:13px; line-height:1.7; margin-bottom:14px; }
+  .row { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; }
+  .top { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .phone { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:18px; font-weight:800; direction:ltr; letter-spacing:.5px; }
+  .meta { font-size:13px; color:var(--muted); }
+  .orders { font-size:12px; color:var(--muted); margin-top:4px; }
+  .btns { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+  .btns button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:8px 10px; font-size:13px; font-weight:700; cursor:pointer; font-family:inherit; }
+  .btns button[data-level="high"] { border-color:var(--hi); color:var(--hi); }
+  .btns button[data-level="medium"] { border-color:var(--mid); color:var(--mid); }
+  .btns button[data-level="low"] { border-color:var(--lo); color:var(--lo); }
+  .btns button[data-level="new"] { border-color:var(--new); color:var(--new); }
+  .note { width:100%; margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; font-size:13px; font-family:inherit; direction:auto; }
+  .done { opacity:.55; }
+  .saved { font-size:13px; font-weight:700; margin-top:6px; }
+  .msg { padding:30px; text-align:center; color:var(--muted); }
+  .copy { border:1px solid var(--line); background:#f9fafb; border-radius:6px; padding:3px 8px; font-size:12px; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔎 فحص العملاء على بوسطة · Bosta customer check</h1>
+  <span class="count" id="count"></span>
+  <a href="/" style="margin-inline-start:auto">← Dashboard</a>
+</header>
+<div class="wrap">
+  <div class="help">
+    لكل رقم: افتح بوسطة ← <b>Create Order</b> ← اكتب الرقم في <b>Phone Number</b> واستنى السطر اللي بيظهر تحته (زي "This customer has a high delivery success rate"). <b>ماتعملش Create Order.</b>
+    انسخ النص في الخانة واضغط الزرار المناسب.<br>
+    For each phone: Bosta → Create Order → type it in Phone Number, read the line that appears under it, <b>do not create the order</b>, paste that line in the box and press the matching button.
+  </div>
+  <div id="list"><div class="msg">Loading…</div></div>
+</div>
+<script>
+const SUPABASE_URL = 'https://wljxplbcfoorqpoflcdz.supabase.co';
+const ANON = 'sb_publishable_zsHh-eOarHI7BSGtuP6WWQ_PQ4ACoHG';
+const LEVELS = [
+  { level: 'high',    label: '🟢 عالية · High' },
+  { level: 'medium',  label: '🟡 متوسطة · Medium' },
+  { level: 'low',     label: '🔴 ضعيفة · Low' },
+  { level: 'new',     label: '⚪ عميل جديد / مفيش تاريخ · New / no history' },
+  { level: 'unknown', label: '❓ مظهرش حاجة · Nothing shown' },
+];
+let token = null, groups = [];
+
+function store(k, v, s) { try { (s ? sessionStorage : localStorage).setItem(k, v); } catch (_) {} }
+function read(k, s) { try { return (s ? sessionStorage : localStorage).getItem(k); } catch (_) { return null; } }
+function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+
+// Same sign-in as the dashboard (js/db.js storage keys).
+async function getToken(forceRefresh) {
+  if (!forceRefresh) { const t = read('pt_access', true); if (t) return t; }
+  const rt = read('pt_refresh');
+  if (!rt) return null;
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+    method: 'POST', headers: { apikey: ANON, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh_token: rt }) });
+  if (!r.ok) return null;
+  const d = await r.json();
+  if (!d.access_token) return null;
+  store('pt_access', d.access_token, true); store('pt_refresh', d.refresh_token); store('pt_auth', '1', true);
+  return d.access_token;
+}
+async function api(path, opts = {}, retried) {
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...opts,
+    headers: { apikey: ANON, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  if (r.status === 401 && !retried) { token = await getToken(true); return api(path, opts, true); }
+  if (!r.ok) throw new Error(await r.text());
+  return r.status === 204 ? null : r.json().catch(() => null);
+}
+
+// 01XXXXXXXXX from whatever was typed at checkout.
+function localPhone(p) {
+  let d = String(p || '').replace(/[٠-٩]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x0660 + 48)).replace(/\D/g, '');
+  if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2);
+  if (d.length === 10 && d.startsWith('1')) d = '0' + d;
+  return d;
+}
+
+async function load() {
+  token = await getToken(false);
+  if (!token) { document.getElementById('list').innerHTML = '<div class="msg">سجّل الدخول في <a href="/">الداشبورد</a> الأول وبعدين ارجع هنا · Sign in to the dashboard first.</div>'; return; }
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  let rows;
+  try {
+    rows = await api(`orders?select=id,code,phone,customer_name,city,created_at,status,bosta_ranking&status=neq.Cancelled&created_at=gte.${since}&bosta_ranking_at=is.null&order=created_at.desc&limit=200`);
+  } catch (e) { document.getElementById('list').innerHTML = `<div class="msg">Could not load orders: ${esc(e.message)}</div>`; return; }
+  const byPhone = new Map();
+  for (const o of rows) {
+    const ph = localPhone(o.phone);
+    if (!ph) continue;
+    if (!byPhone.has(ph)) byPhone.set(ph, []);
+    byPhone.get(ph).push(o);
+  }
+  groups = [...byPhone.entries()].map(([phone, orders]) => ({ phone, orders }));
+  render();
+}
+
+function render() {
+  document.getElementById('count').textContent = groups.length ? `${groups.filter(g => !g.saved).length} رقم محتاج فحص · to check` : '';
+  if (!groups.length) { document.getElementById('list').innerHTML = '<div class="msg" id="all-done">✅ مفيش أرقام محتاجة فحص دلوقتي · Nothing to check right now.</div>'; return; }
+  document.getElementById('list').innerHTML = groups.map((g, i) => `
+    <div class="row ${g.saved ? 'done' : ''}" data-phone="${esc(g.phone)}" id="g${i}">
+      <div class="top">
+        <span class="phone" data-role="phone">${esc(g.phone)}</span>
+        <button class="copy" onclick="navigator.clipboard && navigator.clipboard.writeText('${esc(g.phone)}')">نسخ · Copy</button>
+        <span class="meta">${esc(g.orders[0].customer_name || '')} · ${esc(g.orders[0].city || '')}</span>
+      </div>
+      <div class="orders">${g.orders.map(o => esc(o.code)).join(' · ')}</div>
+      ${g.saved ? `<div class="saved">✓ اتسجل · Saved: ${esc(g.saved)}</div>` : `
+      <input class="note" id="note${i}" placeholder="الصق السطر اللي ظهر في بوسطة هنا · paste Bosta's line here">
+      <div class="btns">${LEVELS.map(l => `<button data-level="${l.level}" onclick="save(${i}, '${l.level}')">${l.label}</button>`).join('')}</div>`}
+    </div>`).join('');
+}
+
+async function save(i, level) {
+  const g = groups[i]; if (!g || g.saved) return;
+  const text = (document.getElementById('note' + i)?.value || '').trim().slice(0, 300);
+  const value = { source: 'bosta_web', level, text, phone: g.phone, checked_at: new Date().toISOString() };
+  try {
+    const ids = g.orders.map(o => o.id).join(',');
+    await api(`orders?id=in.(${ids})`, { method: 'PATCH', headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ bosta_ranking: value, bosta_ranking_at: new Date().toISOString() }) });
+    g.saved = (LEVELS.find(l => l.level === level) || {}).label + (text ? ' — ' + text : '');
+    render();
+  } catch (e) { alert('Save failed: ' + e.message); }
+}
+
+load();
+</script>
+</body>
+</html>
