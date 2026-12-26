@@ -242,14 +242,16 @@ export async function aramexCreateShipment(order, { weightKg, mode = 'live' } = 
     Consignee: { Reference1: '', Reference2: '', AccountNumber: '', PartyAddress: consigneeAddr, Contact: consigneeContact },
     ThirdParty: { Reference1: '', Reference2: '', AccountNumber: '', PartyAddress: emptyAddress(), Contact: emptyContact() },
     ShippingDateTime: aramexDate(now), DueDate: aramexDate(now + 3 * 86400000),
-    Comments: [openNote, order.notes].filter(Boolean).join(' — ').slice(0, 250),
+    Comments: [openNote, (parseFloat(order.prepaid_amount) || 0) > 0 ? `DEPOSIT PAID ${order.prepaid_amount} EGP - COLLECT ${aramexCodAmount(order)} EGP ONLY` : '', order.notes].filter(Boolean).join(' — ').slice(0, 250),
     PickupLocation: '', OperationsInstructions: openNote, AccountingInstrcutions: '',
     Details: {
       Dimensions: null, ActualWeight: { Unit: 'KG', Value: Number(weightKg) || 1 }, ChargeableWeight: null,
       DescriptionOfGoods: 'Tools', GoodsOriginCountry: 'EG', NumberOfPieces: 1,
       ProductGroup: 'DOM', ProductType: env('ARAMEX_PRODUCT_TYPE') || 'OND',
       PaymentType: 'P', PaymentOptions: '', CustomsValueAmount: null,
-      CashOnDeliveryAmount: { CurrencyCode: 'EGP', Value: Math.round((parseFloat(order.total) || 0) * 100) / 100 },
+      // Aramex collects the order total minus any deposit the customer
+      // already paid us directly (Vodafone Cash / InstaPay / transfer).
+      CashOnDeliveryAmount: { CurrencyCode: 'EGP', Value: aramexCodAmount(order) },
       InsuranceAmount: null, CashAdditionalAmount: null, CashAdditionalAmountDescription: '', CollectAmount: null,
       Services: services, Items: [],
     },
@@ -350,6 +352,13 @@ export function aramexStatusFromHistory(hist) {
     if (m) return { status: m, event: hist[i] };
   }
   return null;
+}
+
+// Cash Aramex should collect on delivery: total − deposit already paid.
+export function aramexCodAmount(order) {
+  const total = parseFloat(order && order.total) || 0;
+  const paid = parseFloat(order && order.prepaid_amount) || 0;
+  return Math.max(0, Math.round((total - paid) * 100) / 100);
 }
 
 export function aramexTrackingUrl(awb) {

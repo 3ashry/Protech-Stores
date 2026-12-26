@@ -526,7 +526,7 @@ export default async function handler(req, res) {
     //  code, tracking, amount) + a static call button. wa_shipped_sent_at dedupes.
     // ─────────────────────────────────────────────────────────────────
     const shipParts = [
-      'select=id,code,phone,customer_name,ship_code,total,courier,wa_phone',
+      'select=id,code,phone,customer_name,ship_code,total,prepaid_amount,courier,wa_phone',
       'ship_code=not.is.null',
       'wa_shipped_sent_at=is.null',
       // Handed to Bosta = the courier has picked it up. The ship code exists from
@@ -552,7 +552,7 @@ export default async function handler(req, res) {
     //  (name, tracking, amount) + a static call button. Sent once.
     // ─────────────────────────────────────────────────────────────────
     const odParts = [
-      'select=id,code,phone,customer_name,ship_code,total',
+      'select=id,code,phone,customer_name,ship_code,total,prepaid_amount',
       `status=eq.${encodeURIComponent('Heading to Customer')}`,
       'wa_outdelivery_sent_at=is.null',
       'phone=not.is.null',

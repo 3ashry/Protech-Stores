@@ -313,6 +313,7 @@ function orderCard(o, tab) {
       </div>
       <div class="products">${products || '<em style="color:var(--muted)">لا يوجد منتجات مضافة</em>'}</div>
       <div class="total"><span>الإجمالي</span><span>${money(o.total)} ج.م</span></div>
+      ${(o.prepaid || 0) > 0 ? `<div class="total" style="background:#fef3c7;color:#92400e"><span>💵 مدفوع مقدماً ${money(o.prepaid)} — المطلوب عند الاستلام</span><span>${money(Math.max(0, o.total - o.prepaid))} ج.م</span></div>` : ''}
       ${bottomAction}
     </div>`;
 }
@@ -447,6 +448,15 @@ async function printInvoice(orderId) {
       <div class="lbl">الاجمالي</div>
       <div class="val">${(order.total ?? 0).toLocaleString('en-US')}<span>جم</span></div>
     </div>
+    ${(order.prepaid || 0) > 0 ? `
+    <div class="grand" style="font-size:.9em">
+      <div class="lbl">مدفوع مقدماً</div>
+      <div class="val">− ${(order.prepaid).toLocaleString('en-US')}<span>جم</span></div>
+    </div>
+    <div class="grand">
+      <div class="lbl">المطلوب عند الاستلام</div>
+      <div class="val">${Math.max(0, (order.total ?? 0) - order.prepaid).toLocaleString('en-US')}<span>جم</span></div>
+    </div>` : ''}
   </div>
   <div class="footer">
     <div class="tag"><span class="or">الشغل عليك</span><br>و العده علينا</div>
