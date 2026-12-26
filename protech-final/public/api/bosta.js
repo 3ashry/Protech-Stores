@@ -200,7 +200,7 @@ export default async function handler(req, res) {
     // other field can never lose it (that happened once: a missing column
     // failed the whole update while Aramex had created the shipment).
     const replaced = oldAwb ? [...(Array.isArray(order.replaced_ship_codes) ? order.replaced_ship_codes : []), { awb: oldAwb, replaced_at: new Date().toISOString(), reason: 'deposit / COD change' }] : undefined;
-    await sbPatch({ courier: 'aramex', ship_code: r.awb, ship_error: null, ship_sent_at: new Date().toISOString(),
+    await sbPatch({ courier: 'aramex', ship_code: r.awb, ship_error: null, ship_sent_at: new Date().toISOString(), ship_cod: aramexCodAmount(order),
       ...(oldAwb ? { replaced_ship_codes: replaced, courier_status: null, courier_status_at: null, shipping_label_url: null } : {}) });
     let labelUrl = r.labelUrl;
     if (!labelUrl) { try { labelUrl = (await aramexLabel(r.awb)).url; } catch (_) {} }

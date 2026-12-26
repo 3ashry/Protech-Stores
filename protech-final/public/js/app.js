@@ -2347,6 +2347,41 @@ function depositBadge(o) {
   if (p <= 0) return '';
   return ` <span class="badge b-success" title="Deposit via ${esc(o.prepaid_method || '')}">💵 Deposit ${fmt(p)} · Aramex collects ${fmt(codToCollect(o))}</span>`;
 }
+// Aramex created the AWB but hasn't picked the parcel up yet.
+function aramexUntouched(o) {
+  const cs = String(o && o.courier_status || '');
+  return !!(o && o.courier === 'aramex' && o.ship_code && o.status === 'Processing' && (!cs || /record created/i.test(cs)));
+}
+// The AWB was made for a different amount than the customer now owes.
+function aramexAmountOutdated(o) {
+  return !!(o && o.courier === 'aramex' && o.ship_code && o.ship_cod != null && o.status === 'Processing'
+    && Math.abs((parseFloat(o.ship_cod) || 0) - codToCollect(o)) >= 0.5);
+}
+// Replace the Aramex shipment with a new one for the current amount
+// (Aramex can't edit an existing shipment's COD). Admin only on the server.
+async function recreateAramexShipment(id, skipConfirm) {
+  const o = cache.orders.find(x => x.id === id); if (!o) return;
+  if (!aramexUntouched(o)) { showToast('Aramex already has this parcel — ask Aramex to change the amount to EGP ' + fmt(codToCollect(o))); return; }
+  if (!skipConfirm && !confirm(`Create a NEW Aramex shipment that collects EGP ${fmt(codToCollect(o))}?\n\nThe current AWB ${o.ship_code}${o.ship_cod != null ? ' (EGP ' + fmt(o.ship_cod) + ')' : ''} must then be cancelled with Aramex.`)) return;
+  showToast('Creating new Aramex shipment…');
+  try {
+    const r = await fetch('/api/bosta', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (accessToken || '') },
+      body: JSON.stringify({ orderId: id, retry: true, recreate: true }) });
+    const j = await r.json().catch(() => ({}));
+    if (j.success && j.trackingNumber) {
+      o.replaced_ship_codes = [...(Array.isArray(o.replaced_ship_codes) ? o.replaced_ship_codes : []), { awb: o.ship_code }];
+      o.ship_code = j.trackingNumber; o.shipping_label_url = j.labelUrl || null; o.courier_status = null; o.ship_cod = codToCollect(o);
+      try { logAudit('order.aramex_recreate', { entity: 'orders', entity_id: o.code || id, summary: `New Aramex AWB ${j.trackingNumber} for EGP ${codToCollect(o)}; old AWB ${j.replacedAwb} to cancel with Aramex` }); } catch (_) {}
+      showToast(`✅ New Aramex shipment ${j.trackingNumber} collects EGP ${fmt(codToCollect(o))}. Cancel old AWB ${j.replacedAwb} with Aramex.`);
+      closeModal(); renderAllKeepScroll();
+    } else {
+      showToast('⚠️ New Aramex shipment failed: ' + (j.error || j.aramexError || r.status));
+    }
+  } catch (e) { showToast('Error: ' + e.message); }
+}
+window.recreateAramexShipment = recreateAramexShipment;
+
 async function saveDeposit(id) {
   const o = cache.orders.find(x => x.id === id); if (!o) return;
   const amt = Math.max(0, parseFloat(document.getElementById('d-prepaid')?.value) || 0);
@@ -2359,22 +2394,11 @@ async function saveDeposit(id) {
     try { logAudit('order.deposit', { entity: 'orders', entity_id: o.code || id, summary: `Deposit set to ${amt} EGP (${method || '-'}); Aramex collects ${codToCollect(o)} EGP` }); } catch (_) {}
     // The Aramex shipment already carries the old amount: offer to replace it.
     const cs = String(o.courier_status || '');
-    if (o.courier === 'aramex' && o.ship_code && o.status === 'Processing' && (!cs || /record created/i.test(cs))) {
-      if (confirm(`Saved. Aramex shipment ${o.ship_code} still asks the customer for EGP ${fmt(o.total)}.\n\nCreate a NEW Aramex shipment that collects EGP ${fmt(codToCollect(o))} instead?\n(The old AWB ${o.ship_code} must then be cancelled with Aramex.)`)) {
-        showToast('Creating new Aramex shipment…');
-        const r = await fetch('/api/bosta', { method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (accessToken || '') },
-          body: JSON.stringify({ orderId: id, retry: true, recreate: true }) });
-        const j = await r.json().catch(() => ({}));
-        if (j.success && j.trackingNumber) {
-          o.replaced_ship_codes = [...(Array.isArray(o.replaced_ship_codes) ? o.replaced_ship_codes : []), { awb: o.ship_code }];
-          o.ship_code = j.trackingNumber; o.shipping_label_url = j.labelUrl || null; o.courier_status = null;
-          showToast(`✅ New Aramex shipment ${j.trackingNumber} collects EGP ${fmt(codToCollect(o))}. Cancel old AWB ${j.replacedAwb} with Aramex.`);
-        } else {
-          showToast('⚠️ Deposit saved, but the new Aramex shipment failed: ' + (j.error || j.aramexError || r.status));
-        }
+    if (aramexUntouched(o)) {
+      if (confirm(`Saved. Aramex shipment ${o.ship_code} was made for the old amount.\n\nCreate a NEW Aramex shipment that collects EGP ${fmt(codToCollect(o))} instead?\n(The old AWB ${o.ship_code} must then be cancelled with Aramex.)`)) {
+        await recreateAramexShipment(id, true);
       } else {
-        showToast('Deposit saved — Aramex shipment unchanged (it still collects the full total)');
+        showToast('Deposit saved — Aramex shipment unchanged (it still collects the old amount)');
       }
     } else if (o.ship_code && o.courier === 'aramex') {
       showToast('Deposit saved. ⚠️ Aramex already has this parcel — ask Aramex to change the amount to EGP ' + fmt(codToCollect(o)));
@@ -2447,7 +2471,7 @@ function renderOrders() {
     : '';
   document.getElementById('orders-tbody').innerHTML = visibleOrders.length ? visibleOrders.map(o => `
     <tr${o.status === 'Awaiting Action' ? ' style="background:#fff4f4"' : (o.status === 'Cancelled' && !isPostPrepCancelled(o) ? ' style="background:#f6f6f6;opacity:.7"' : '')}>
-      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${heldForManualPrepBadge(o)}${depositBadge(o)}${cashCycleBadge(o)}</td>
+      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${heldForManualPrepBadge(o)}${depositBadge(o)}${aramexAmountOutdated(o) ? ` <span class="badge b-danger" title="The Aramex AWB collects EGP ${fmt(o.ship_cod)} but the customer owes EGP ${fmt(codToCollect(o))}. Open the order → 🔄 New Aramex shipment.">⚠️ Aramex amount out of date</span>` : ''}${cashCycleBadge(o)}</td>
       <td><strong>${esc(o.customer_name)}</strong></td>
       <td>${phoneCell(o)}</td>
       <td>EGP ${fmt(o.total)}</td>
@@ -3426,7 +3450,12 @@ protechstores.com
       <div><div class="detail-label">Shipping Code</div>${o.ship_code ? `<a href="${courierTrackUrl(o)}" target="_blank" rel="noopener">${esc(o.ship_code)}</a>${o.courier ? ' (' + esc(o.courier) + ')' : ''}` : (o.ship_error ? `<span style="color:#dc2626">Not sent: ${esc(o.ship_error)}</span>` : '—')}</div>
       ${o.courier === 'aramex' ? `<div><div class="detail-label">Aramex status</div>${esc(o.courier_status || '—')}${o.courier_status_at ? `<div style="font-size:11px;color:var(--muted)">${esc(String(o.courier_status_at).slice(0, 16).replace('T', ' '))}</div>` : ''}</div>
       <div><div class="detail-label">Label</div>${o.shipping_label_url ? `<a href="${esc(o.shipping_label_url)}" target="_blank" rel="noopener">🖨️ Print label</a>` : '—'}</div>
-      <div><div class="detail-label">Aramex charge (estimated)</div>EGP ${fmt(o.calc_shipping || 0)}</div>` : ''}
+      <div><div class="detail-label">Aramex charge (estimated)</div>EGP ${fmt(o.calc_shipping || 0)}</div>
+      <div style="grid-column:1/-1"><div class="detail-label">Aramex collects</div>
+        ${o.ship_cod != null ? `EGP ${fmt(o.ship_cod)} on AWB ${esc(o.ship_code || '')}` : 'EGP ' + fmt(codToCollect(o))}
+        ${aramexAmountOutdated(o) ? ` <span class="badge b-danger">⚠️ Customer now owes EGP ${fmt(codToCollect(o))}</span>` : ''}
+        ${aramexUntouched(o) ? ` <button class="btn btn-ghost btn-xs" onclick="recreateAramexShipment('${id}')">🔄 New Aramex shipment for EGP ${fmt(codToCollect(o))}</button>` : ''}
+      </div>` : ''}
       <div><div class="detail-label">Est. Shipping</div>EGP ${fmt(o.est_shipping || 0)}</div>
       <div style="grid-column:1/-1"><div class="detail-label">Open Package</div>
         <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
