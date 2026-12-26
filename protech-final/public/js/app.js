@@ -140,8 +140,10 @@ function go(id) {
   // context) — toggle their stack visibility based on the active screen.
   const fabStack = document.getElementById('orders-fab-stack');
   if (fabStack) fabStack.style.display = id === 'orders' ? 'flex' : 'none';
-  renderAll();
+  // Draw the screen just opened if its data changed since it was last drawn.
+  if (_staleScreens.has(id) || !_renderedOnce.has(id)) { renderScreen(id); _renderedOnce.add(id); }
 }
+const _renderedOnce = new Set();
 
 // ── CAIRO MONTH HELPER ─────────────────────────────────────────────
 // All "which month does this belong to" logic uses Africa/Cairo, per the
@@ -153,7 +155,22 @@ function go(id) {
 //     we convert that instant to Cairo and read the month there. This is what
 //     fixes rows near a month boundary (e.g. a 23:30 UTC order on the last of
 //     the month falls into the next month in Cairo, +2/+3).
+// Building an Intl.DateTimeFormat is expensive; Financials used to build one
+// per call (52k per redraw, ~3 s). Build each once and memoise results.
+const CAIRO_YM_FMT = (() => { try { return new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit' }); } catch { return null; } })();
+const CAIRO_DAY_FMT = (() => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }); } catch { return null; } })();
+const CAIRO_WD_FMT = (() => { try { return new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', weekday: 'short' }); } catch { return null; } })();
+const _cairoYMCache = new Map();
 function cairoYM(value) {
+  const key = String(value == null ? '' : value);
+  const hit = _cairoYMCache.get(key);
+  if (hit !== undefined) return hit ? { y: hit.y, m: hit.m } : null;
+  const r = _cairoYMCompute(value);
+  if (_cairoYMCache.size > 20000) _cairoYMCache.clear();
+  _cairoYMCache.set(key, r);
+  return r ? { y: r.y, m: r.m } : null;
+}
+function _cairoYMCompute(value) {
   const s = String(value == null ? '' : value).trim();
   if (!s) return null;
   let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -163,7 +180,7 @@ function cairoYM(value) {
   const d = new Date(s);
   if (isNaN(d.getTime())) return null;
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit' }).formatToParts(d);
+    const parts = CAIRO_YM_FMT.formatToParts(d);
     return { y: +parts.find(p => p.type === 'year').value, m: +parts.find(p => p.type === 'month').value };
   } catch {
     return { y: d.getFullYear(), m: d.getMonth() + 1 };
@@ -411,14 +428,29 @@ function generateInvoicePDF(order) {
 
 
 // ── RENDER ALL ──
+// Rendering every screen took ~3 s (Financials alone ~2.9 s) and ran every
+// 30 s, after every save and on every tab click, freezing the panel. Now only
+// the screen on display is drawn; the others are marked stale and drawn
+// when opened (go()).
+const SCREEN_RENDERERS = {
+  home: () => renderHome(), inventory: () => renderInventory(), orders: () => renderOrders(),
+  returns: () => renderReturns(), financials: () => renderFinancials(),
+  invoices: () => renderInvoices(), analytics: () => renderAnalytics(),
+};
+const _staleScreens = new Set();
+function activeScreenId() {
+  const el = document.querySelector('.screen.active');
+  return el ? el.id.replace(/^screen-/, '') : 'home';
+}
+function renderScreen(id) {
+  const fn = SCREEN_RENDERERS[id];
+  if (!fn) return;
+  try { fn(); } catch (e) { console.error('render ' + id + ' failed', e); }
+  _staleScreens.delete(id);
+}
 function renderAll() {
-  renderHome();
-  renderInventory();
-  renderOrders();
-  renderReturns();
-  renderFinancials();
-  renderInvoices();
-  renderAnalytics();
+  Object.keys(SCREEN_RENDERERS).forEach(id => _staleScreens.add(id));
+  renderScreen(activeScreenId());
   if (typeof renderPostPrepCancelAlert === 'function') renderPostPrepCancelAlert();
   // If the abandoned-carts view is already loaded, re-render it too so a cart
   // disappears as soon as its owner's order lands in the 30s data refresh.
@@ -4553,13 +4585,22 @@ function finElashryOwed() {
 // (no shipping) of each order, counted once it is Delivered; no ads share.
 // Paid monthly, bucketed by the month the order was made.
 const MB_NEW_RULE_FROM = '2026-11-24';
+const _cairoDayCache = new Map();
 function cairoDayKey(value) {
+  const k = String(value == null ? '' : value);
+  if (_cairoDayCache.has(k)) return _cairoDayCache.get(k);
+  const r = _cairoDayKeyCompute(value);
+  if (_cairoDayCache.size > 20000) _cairoDayCache.clear();
+  _cairoDayCache.set(k, r);
+  return r;
+}
+function _cairoDayKeyCompute(value) {
   const s = String(value == null ? '' : value).trim();
   if (!s) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const d = new Date(s);
   if (isNaN(d.getTime())) return '';
-  try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); }
+  try { return CAIRO_DAY_FMT.format(d); }
   catch { return d.toISOString().slice(0, 10); }
 }
 function mbIsNewRuleOrder(o) { return cairoDayKey(o.created_at || o.date) >= MB_NEW_RULE_FROM; }
@@ -5341,10 +5382,10 @@ window.renderFinTrends = renderFinTrends;
 // out (delivered, cash-cycle-closed, not yet received) with a one-tap
 // "record the transfer" action. Dismissable for the day, per device.
 function cairoDateStr(d = new Date()) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  return CAIRO_DAY_FMT.format(d);
 }
 function cairoWeekdayShort(d = new Date()) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', weekday: 'short' }).format(d);
+  return CAIRO_WD_FMT.format(d);
 }
 function dismissWedReminder() {
   try { sessionStorage.setItem('pt_wed_dismiss', cairoDateStr()); } catch (_) {}

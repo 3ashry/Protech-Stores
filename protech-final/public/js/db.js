@@ -313,7 +313,10 @@ async function loadAll() {
   // Auto-refresh every 30 seconds
   if (!window._autoRefreshStarted) {
     window._autoRefreshStarted = true;
+    let lastSig = '';
     setInterval(async () => {
+      // Don't refresh a tab nobody is looking at.
+      if (document.hidden) return;
       try {
         const [products, orders, expenses, feedbacks] = await Promise.all([
           dbFetch('products', { order: 'created_at.asc' }),
@@ -326,6 +329,10 @@ async function loadAll() {
         // updating the cache (notifyForNewOrders seeds on first call and only
         // fires on subsequent refreshes for order IDs not seen before).
         try { if (typeof notifyForNewOrders === 'function') notifyForNewOrders(orders || []); } catch(_) {}
+        // Only redraw when something actually changed.
+        const sig = JSON.stringify([products, orders, expenses, feedbacks]);
+        if (sig === lastSig) return;
+        lastSig = sig;
         cache.orders = orders || [];
         cache.expenses = expenses || [];
         cache.feedbacks = feedbacks || [];
@@ -360,7 +367,10 @@ async function loadAll() {
   // function timeout on the first (seeding) run. Guarded so overlapping
   // calls are impossible: if the previous request is still in flight,
   // the next tick just skips.
-  if (!window._bostaPushUpdatesStarted) {
+  // Bosta is no longer used (Aramex since Nov 2026): the push-updates loop is
+  // switched off. Flip BOSTA_PUSH_UPDATES to true to bring it back.
+  const BOSTA_PUSH_UPDATES = false;
+  if (BOSTA_PUSH_UPDATES && !window._bostaPushUpdatesStarted) {
     window._bostaPushUpdatesStarted = true;
     let pushRunning = false;
     const pushUpdates = async () => {
