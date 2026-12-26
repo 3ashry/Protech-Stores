@@ -2306,6 +2306,19 @@ function bostaRankBadge(o) {
   const m = map[r.level]; if (!m) return '';
   return ` <span class="badge ${m[0]}" title="${esc(r.text || '')}">${m[1]}</span>`;
 }
+// Auto-send-to-prep rule: only customers Bosta rates Medium or High.
+function bostaAutoPrepOk(o) {
+  const lvl = o && o.bosta_ranking && o.bosta_ranking.level;
+  return lvl === 'medium' || lvl === 'high';
+}
+// Confirmed, still Processing, not sent to prep, and not auto-eligible →
+// waiting for the owner to send it manually.
+function heldForManualPrepBadge(o) {
+  if (!o || o.status !== 'Processing' || o.sent_to_picker_at || o.customer_confirmed !== true || bostaAutoPrepOk(o)) return '';
+  const lvl = o.bosta_ranking && o.bosta_ranking.level;
+  const why = lvl === 'low' ? 'Bosta: low' : lvl === 'new' ? 'Bosta: new customer' : lvl === 'unknown' ? 'Bosta: nothing shown' : 'Bosta not checked yet';
+  return ` <span class="badge b-warning" title="Confirmed, but only Medium/High Bosta customers go to prep automatically. Review and press 📦 Send to prep.">⏸ Held — ${why} · send manually</span>`;
+}
 function updateBostaCheckLink() {
   const el = document.getElementById('bosta-check-count'); if (!el) return;
   const since = Date.now() - 14 * 86400000;
@@ -2354,7 +2367,7 @@ function renderOrders() {
     : '';
   document.getElementById('orders-tbody').innerHTML = visibleOrders.length ? visibleOrders.map(o => `
     <tr${o.status === 'Awaiting Action' ? ' style="background:#fff4f4"' : (o.status === 'Cancelled' && !isPostPrepCancelled(o) ? ' style="background:#f6f6f6;opacity:.7"' : '')}>
-      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${cashCycleBadge(o)}</td>
+      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${heldForManualPrepBadge(o)}${cashCycleBadge(o)}</td>
       <td><strong>${esc(o.customer_name)}</strong></td>
       <td>${phoneCell(o)}</td>
       <td>EGP ${fmt(o.total)}</td>
@@ -3425,14 +3438,16 @@ async function setConfirm(id, confirmed) {
 async function markConfirmedByCall(id) {
   try {
     const patch = { customer_confirmed: true, confirm_outcome: 'confirmed_call', needs_call: false };
-    // A confirmed order goes straight to the preparation center.
+    // Rule (Dec 2026): auto-send to prep only when Bosta rates the customer
+    // Medium or High; otherwise it waits for a manual "📦 Send to prep".
     const cur = cache.orders.find(o => o.id === id);
-    if (cur && cur.status === 'Processing' && !cur.sent_to_picker_at) patch.sent_to_picker_at = new Date().toISOString();
+    if (cur && cur.status === 'Processing' && !cur.sent_to_picker_at && bostaAutoPrepOk(cur)) patch.sent_to_picker_at = new Date().toISOString();
     await dbUpdate('orders', id, patch);
     const i = cache.orders.findIndex(o => o.id === id);
     if (i >= 0) cache.orders[i] = { ...cache.orders[i], ...patch };
     try { logAudit('order.confirm_call', { entity: 'orders', entity_id: (i >= 0 ? cache.orders[i].code : id), summary: 'Order confirmed by phone call' }); } catch (_) {}
-    showToast(patch.sent_to_picker_at ? '✅ Confirmed by phone — sent to prep' : '✅ Order confirmed by phone');
+    showToast(patch.sent_to_picker_at ? '✅ Confirmed by phone — sent to prep'
+      : (cur && cur.status === 'Processing' && !cur.sent_to_picker_at ? '✅ Confirmed — held (Bosta not Medium/High): press 📦 Send to prep yourself' : '✅ Order confirmed by phone'));
     renderAllKeepScroll();
   } catch (e) { showToast('Error: ' + e.message); }
 }
