@@ -810,6 +810,7 @@ export default async function handler(req, res) {
         allow_open: !!o.allow_open,
         notes: o.notes || '',
         total: parseFloat(o.total || 0),
+        prepaid: parseFloat(o.prepaid_amount || 0),   // deposit already paid (Vodafone Cash / InstaPay)
         ship_code: o.ship_code || '',   // tracking number (label / courier link)
         courier: o.courier || '',
         label_url: o.shipping_label_url || '',

@@ -2338,6 +2338,54 @@ function bostaRankBadge(o) {
   const m = map[r.level]; if (!m) return '';
   return ` <span class="badge ${m[0]}" title="${esc(r.text || '')}">${m[1]}</span>`;
 }
+// Cash Aramex collects = total − deposit the customer already paid us.
+function codToCollect(o) {
+  return Math.max(0, Math.round(((parseFloat(o.total) || 0) - (parseFloat(o.prepaid_amount) || 0)) * 100) / 100);
+}
+function depositBadge(o) {
+  const p = parseFloat(o && o.prepaid_amount) || 0;
+  if (p <= 0) return '';
+  return ` <span class="badge b-success" title="Deposit via ${esc(o.prepaid_method || '')}">💵 Deposit ${fmt(p)} · Aramex collects ${fmt(codToCollect(o))}</span>`;
+}
+async function saveDeposit(id) {
+  const o = cache.orders.find(x => x.id === id); if (!o) return;
+  const amt = Math.max(0, parseFloat(document.getElementById('d-prepaid')?.value) || 0);
+  const method = document.getElementById('d-prepaid-method')?.value || null;
+  if (amt > (parseFloat(o.total) || 0)) { showToast('Deposit can\'t be more than the order total'); return; }
+  const patch = { prepaid_amount: amt, prepaid_method: amt ? method : null, prepaid_at: amt ? new Date().toISOString() : null };
+  try {
+    await dbUpdate('orders', id, patch);
+    Object.assign(o, patch);
+    try { logAudit('order.deposit', { entity: 'orders', entity_id: o.code || id, summary: `Deposit set to ${amt} EGP (${method || '-'}); Aramex collects ${codToCollect(o)} EGP` }); } catch (_) {}
+    // The Aramex shipment already carries the old amount: offer to replace it.
+    const cs = String(o.courier_status || '');
+    if (o.courier === 'aramex' && o.ship_code && o.status === 'Processing' && (!cs || /record created/i.test(cs))) {
+      if (confirm(`Saved. Aramex shipment ${o.ship_code} still asks the customer for EGP ${fmt(o.total)}.\n\nCreate a NEW Aramex shipment that collects EGP ${fmt(codToCollect(o))} instead?\n(The old AWB ${o.ship_code} must then be cancelled with Aramex.)`)) {
+        showToast('Creating new Aramex shipment…');
+        const r = await fetch('/api/bosta', { method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (accessToken || '') },
+          body: JSON.stringify({ orderId: id, retry: true, recreate: true }) });
+        const j = await r.json().catch(() => ({}));
+        if (j.success && j.trackingNumber) {
+          o.replaced_ship_codes = [...(Array.isArray(o.replaced_ship_codes) ? o.replaced_ship_codes : []), { awb: o.ship_code }];
+          o.ship_code = j.trackingNumber; o.shipping_label_url = j.labelUrl || null; o.courier_status = null;
+          showToast(`✅ New Aramex shipment ${j.trackingNumber} collects EGP ${fmt(codToCollect(o))}. Cancel old AWB ${j.replacedAwb} with Aramex.`);
+        } else {
+          showToast('⚠️ Deposit saved, but the new Aramex shipment failed: ' + (j.error || j.aramexError || r.status));
+        }
+      } else {
+        showToast('Deposit saved — Aramex shipment unchanged (it still collects the full total)');
+      }
+    } else if (o.ship_code && o.courier === 'aramex') {
+      showToast('Deposit saved. ⚠️ Aramex already has this parcel — ask Aramex to change the amount to EGP ' + fmt(codToCollect(o)));
+    } else {
+      showToast('💵 Deposit saved — Aramex will collect EGP ' + fmt(codToCollect(o)));
+    }
+    closeModal(); renderAllKeepScroll();
+  } catch (e) { showToast('Error: ' + e.message); }
+}
+window.saveDeposit = saveDeposit;
+
 // Auto-send-to-prep rule: only customers Bosta rates Medium or High.
 function bostaAutoPrepOk(o) {
   const lvl = o && o.bosta_ranking && o.bosta_ranking.level;
@@ -2399,7 +2447,7 @@ function renderOrders() {
     : '';
   document.getElementById('orders-tbody').innerHTML = visibleOrders.length ? visibleOrders.map(o => `
     <tr${o.status === 'Awaiting Action' ? ' style="background:#fff4f4"' : (o.status === 'Cancelled' && !isPostPrepCancelled(o) ? ' style="background:#f6f6f6;opacity:.7"' : '')}>
-      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${heldForManualPrepBadge(o)}${cashCycleBadge(o)}</td>
+      <td><span class="badge b-orange">${esc(o.code)}</span> ${o.status === 'Cancelled' && o.cancel_stage === 'before_prep' ? '<span class="badge b-gray" title="Cancelled before the prep center prepared it">❌ Failed before preparing</span> ' : ''}${o.status === 'Cancelled' && o.cancel_stage === 'after_prep' && !isPostPrepCancelled(o) ? '<span class="badge b-danger" title="Cancelled after it was prepared — prep center acknowledged">🚫 Cancelled after preparing</span> ' : ''}${isPostPrepCancelled(o) ? '<span class="badge b-danger" style="animation:ppcPulse 1s infinite" title="Cancelled after it was sent to prep — DO NOT SHIP">🚫 CANCELLED — DO NOT SHIP</span> ' : ''}${orderProgressBadge(o)}${!o.ship_code && o.ship_error && o.status === 'Processing' ? ` <span class="badge b-danger" title="${esc(o.ship_error)}">⚠️ Not sent to Aramex</span>` : ''}${o.allow_open ? ' <span class="badge b-warning" title="Wants to open the package before paying">📦</span>' : ''}${o.status === 'Returned' && !o.warehouse_confirmed ? ' <span class="badge b-danger" title="Returned — not back in the warehouse yet">↩️ Not in warehouse</span>' : ''}${o.picker_prepared_at ? ' <span class="badge b-success" title="Prepared by the picker">✅ Ready</span>' : ''}${o.revised_at ? ' <span class="badge b-success" title="Reviewed">📝 Reviewed</span>' : ''}${o.pending_elashry_at ? ' <span class="badge b-warning" title="In the Elashry returns list">📦 Elashry list</span>' : ''}${o.needs_call ? ` <span class="badge b-danger" title="${esc(o.needs_call_reason || 'Needs a call')}">📞 Needs call</span>` : ''}${bostaRankBadge(o)}${heldForManualPrepBadge(o)}${depositBadge(o)}${cashCycleBadge(o)}</td>
       <td><strong>${esc(o.customer_name)}</strong></td>
       <td>${phoneCell(o)}</td>
       <td>EGP ${fmt(o.total)}</td>
@@ -3396,7 +3444,19 @@ protechstores.com
     <div style="display:flex;justify-content:flex-end;margin-bottom:16px">
       <button class="btn btn-ghost btn-sm" onclick="saveOrderBuyPrices('${id}')">💾 Save buy prices (this order only)</button>
     </div>
-    <div style="text-align:right;font-weight:800;font-size:15px;color:var(--orange);margin-bottom:16px">Order Total: EGP ${fmt(o.total)}</div>
+    <div style="text-align:right;font-weight:800;font-size:15px;color:var(--orange);margin-bottom:${(parseFloat(o.prepaid_amount) || 0) > 0 ? '4px' : '16px'}">Order Total: EGP ${fmt(o.total)}</div>
+    ${(parseFloat(o.prepaid_amount) || 0) > 0 ? `<div style="text-align:right;font-size:13px;margin-bottom:16px">💵 Deposit paid: <b>EGP ${fmt(o.prepaid_amount)}</b> · Aramex collects: <b style="color:#16a34a">EGP ${fmt(codToCollect(o))}</b></div>` : ''}
+    <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px;margin-bottom:16px">
+      <div style="font-weight:800;font-size:13px;color:#92400e;margin-bottom:8px">💵 Deposit paid before shipping (Vodafone Cash / InstaPay / transfer)</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="number" id="d-prepaid" value="${(parseFloat(o.prepaid_amount) || 0) > 0 ? o.prepaid_amount : ''}" placeholder="Amount EGP" inputmode="decimal" style="width:140px">
+        <select id="d-prepaid-method" style="width:auto">
+          ${['Vodafone Cash', 'InstaPay', 'Bank transfer', 'Other wallet', 'Cash'].map(m => `<option${o.prepaid_method === m ? ' selected' : ''}>${m}</option>`).join('')}
+        </select>
+        <button class="btn btn-ghost btn-sm" onclick="saveDeposit('${id}')">💾 Save deposit</button>
+      </div>
+      <div style="font-size:11px;color:#92400e;margin-top:6px">Aramex will collect the order total minus this deposit. If the Aramex shipment already exists, you'll be asked to replace it (Aramex can't edit amounts).${Array.isArray(o.replaced_ship_codes) && o.replaced_ship_codes.length ? `<br>⚠️ Replaced AWBs to cancel with Aramex: <b>${o.replaced_ship_codes.map(x => esc(x.awb)).join(', ')}</b>` : ''}</div>
+    </div>
     <div class="form-row">
       <div class="form-group"><label>Actual Shipping Cost (EGP)</label><input type="number" id="d-ship" value="${o.actual_shipping || ''}" placeholder="0" inputmode="decimal"></div>
       <div class="form-group"><label>Cancellation Reason</label><input id="d-reason" value="${esc(o.cancel_reason)}" placeholder="If applicable"></div>

@@ -10,7 +10,7 @@
 import { tgNotifyOrder } from './_telegram.js';
 import { sendPushForOrder } from './_push.js';
 import { sendConfirmTemplate, waConfigured } from './_wa.js';
-import { aramexConfigured, aramexCreateShipment, aramexEstimate, aramexOrderWeight, aramexLabel } from './_aramex.js';
+import { aramexConfigured, aramexCreateShipment, aramexEstimate, aramexOrderWeight, aramexLabel, aramexCodAmount } from './_aramex.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
@@ -73,6 +73,22 @@ async function decrementStockForOrder(row) {
   }
 }
 
+// A signed-in admin of the dashboard (Supabase JWT whose profile role is admin).
+async function isAdminRequest(req) {
+  const auth = String(req.headers.authorization || '');
+  const jwt = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!jwt) return false;
+  try {
+    const u = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${jwt}` } });
+    if (!u.ok) return false;
+    const user = await u.json().catch(() => null);
+    if (!user || !user.id) return false;
+    const pr = await sbFetch(`profiles?id=eq.${encodeURIComponent(user.id)}&select=role&limit=1`);
+    const row = ((await pr.json().catch(() => [])) || [])[0];
+    return !!row && row.role === 'admin';
+  } catch (_) { return false; }
+}
+
 export default async function handler(req, res) {
   const CORS = corsHeaders(req);
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
@@ -89,6 +105,10 @@ export default async function handler(req, res) {
   if (!/^[A-Za-z0-9_-]+$/.test(orderId)) return res.status(400).json({ error: 'Invalid orderId' });
   // retry = the dashboard's "Send to Aramex" button: no new-order alerts.
   const isRetry = body.retry === true || body.retry === 'true';
+  // recreate = replace the existing Aramex shipment with a new one (used when
+  // a deposit changes what Aramex must collect). Admins only.
+  const isRecreate = body.recreate === true || body.recreate === 'true';
+  if (isRecreate && !(await isAdminRequest(req))) return res.status(401).json({ error: 'Admin sign-in required' });
 
   // The order row is the source of truth (the storefront inserted it just
   // before calling us); the request body only fills a second phone that an
@@ -132,7 +152,7 @@ export default async function handler(req, res) {
     }
   } catch (_) {}
   const weightKg = aramexOrderWeight(lines, productsById);
-  const estimate = aramexEstimate(order.city, weightKg, order.total);
+  const estimate = aramexEstimate(order.city, weightKg, aramexCodAmount(order));
 
   // ── STEP 1: WhatsApp confirmation first (once), independent of the courier.
   let waResult = { skipped: true };
@@ -154,9 +174,16 @@ export default async function handler(req, res) {
 
   // ── STEP 2: Aramex shipment (once). On failure the order stays Processing
   // with ship_error set; the dashboard shows "Send to Aramex" to retry.
-  if (order.ship_code) {
+  if (order.ship_code && isRecreate) {
+    // Aramex has no "edit shipment" call, so a new COD amount needs a new
+    // shipment. Only while Aramex hasn't picked the parcel up yet.
+    const cs = String(order.courier_status || '');
+    const untouched = order.status === 'Processing' && (!cs || /record created/i.test(cs));
+    if (!untouched) return res.status(409).json({ success: false, error: 'Aramex already has this parcel (' + (cs || order.status) + ') — the amount can no longer be changed here; ask Aramex.' });
+  } else if (order.ship_code) {
     return res.status(200).json({ success: true, already: true, trackingNumber: order.ship_code, whatsapp: waResult });
   }
+  const oldAwb = isRecreate ? order.ship_code : null;
   if (!aramexConfigured()) {
     await sbPatch({ courier: 'aramex', ship_error: 'Aramex settings missing in Vercel', calc_shipping: estimate.total }).catch(() => {});
     return res.status(200).json({ success: false, error: 'Aramex not configured', whatsapp: waResult });
@@ -172,12 +199,14 @@ export default async function handler(req, res) {
     // The tracking number is saved on its own first, so a problem with any
     // other field can never lose it (that happened once: a missing column
     // failed the whole update while Aramex had created the shipment).
-    await sbPatch({ courier: 'aramex', ship_code: r.awb, ship_error: null, ship_sent_at: new Date().toISOString() });
+    const replaced = oldAwb ? [...(Array.isArray(order.replaced_ship_codes) ? order.replaced_ship_codes : []), { awb: oldAwb, replaced_at: new Date().toISOString(), reason: 'deposit / COD change' }] : undefined;
+    await sbPatch({ courier: 'aramex', ship_code: r.awb, ship_error: null, ship_sent_at: new Date().toISOString(),
+      ...(oldAwb ? { replaced_ship_codes: replaced, courier_status: null, courier_status_at: null, shipping_label_url: null } : {}) });
     let labelUrl = r.labelUrl;
     if (!labelUrl) { try { labelUrl = (await aramexLabel(r.awb)).url; } catch (_) {} }
     await sbPatch({ shipping_label_url: labelUrl || null, calc_shipping: estimate.total, actual_shipping: 0 });
     console.log('Aramex shipment created', order.code, r.awb);
-    return res.status(200).json({ success: true, trackingNumber: r.awb, labelUrl, estimate, whatsapp: waResult });
+    return res.status(200).json({ success: true, trackingNumber: r.awb, labelUrl, estimate, whatsapp: waResult, ...(oldAwb ? { replacedAwb: oldAwb } : {}) });
   } catch (e) {
     console.error('bosta.js Aramex exception:', e.message);
     await sbPatch({ courier: 'aramex', ship_error: String(e.message).slice(0, 500), calc_shipping: estimate.total }).catch(() => {});

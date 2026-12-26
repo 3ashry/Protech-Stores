@@ -234,7 +234,7 @@ export async function sendShippedTemplate(order = {}) {
     String(order.customer_name || 'عميلنا العزيز'),
     String(order.code || ''),
     String(order.ship_code || order.code || ''),
-    fmtNum(order.total || 0),
+    fmtNum(Math.max(0, (parseFloat(order.total) || 0) - (parseFloat(order.prepaid_amount) || 0))),   // amount to pay = total − deposit
   ];
   const r = await fetch(`https://graph.facebook.com/v21.0/${WA_PHONE_NUMBER_ID}/messages`, {
     method: 'POST',
@@ -266,7 +266,7 @@ export async function sendOutForDeliveryTemplate(order = {}) {
   const params = [
     String(order.customer_name || 'عميلنا العزيز'),
     String(order.ship_code || order.code || ''),
-    fmtNum(order.total || 0),
+    fmtNum(Math.max(0, (parseFloat(order.total) || 0) - (parseFloat(order.prepaid_amount) || 0))),   // amount to pay = total − deposit
   ];
   const r = await fetch(`https://graph.facebook.com/v21.0/${WA_PHONE_NUMBER_ID}/messages`, {
     method: 'POST',
