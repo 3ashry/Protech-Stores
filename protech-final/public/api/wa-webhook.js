@@ -288,7 +288,7 @@ export default async function handler(req, res) {
     if (intent) {
       // 1) Precise: find the order by the id of the template message we sent
       //    (the tap may be on the 3h REMINDER rather than the first one).
-      const sel = 'id,phone,wa_phone,status,products,warehouse_confirmed,sent_to_picker_at,picker_prepared_at';
+      const sel = 'id,phone,wa_phone,status,products,warehouse_confirmed,sent_to_picker_at,picker_prepared_at,bosta_ranking';
       let order = null;
       const repliedToId = msg.context?.id;
       if (repliedToId) {
@@ -310,9 +310,14 @@ export default async function handler(req, res) {
         const now = new Date().toISOString();
         const byId = `orders?id=eq.${encodeURIComponent(order.id)}`;
         if (intent === 'confirm') {
-          // A confirmed order goes straight to the preparation center.
+          // Rule (Dec 2026): a confirmed order goes to the preparation center
+          // automatically ONLY if Bosta rates the customer Medium or High.
+          // Low / new / nothing shown / not checked yet → held for the owner to
+          // send manually. (If a Medium/High rating arrives later, a database
+          // trigger sends it then.)
           const patch = { customer_confirmed: true, confirm_outcome: 'confirmed_button', needs_call: false };
-          if (order.status === 'Processing' && !order.sent_to_picker_at) patch.sent_to_picker_at = now;
+          const lvl = order.bosta_ranking && order.bosta_ranking.level;
+          if (order.status === 'Processing' && !order.sent_to_picker_at && (lvl === 'medium' || lvl === 'high')) patch.sent_to_picker_at = now;
           await sbPatchRep(byId, patch);
         } else if (order.status !== 'Cancelled') {
           // Not prepared yet → just "failed before preparing" (it drops off
