@@ -128,7 +128,20 @@ function itemsSummary(products) {
 //   {{4}} grand total    {{5}} delivery address
 // Buttons: index 0 -> CONFIRM, index 1 -> CANCEL quick-replies.
 // Returns { ok, msgId, error }.
+// The confirmation with the shipping-cost notice. Tried first; if WhatsApp
+// hasn't approved it yet (or it's missing/paused) the original is sent.
+const WA_TEMPLATE_V2 = process.env.WA_TEMPLATE_V2 || 'order_confirmation_v2';
 export async function sendConfirmTemplate(order = {}) {
+  if (WA_TEMPLATE_V2 && WA_TEMPLATE_V2 !== 'off' && WA_TEMPLATE_V2 !== WA_TEMPLATE_NAME) {
+    const r2 = await sendConfirmWith(order, WA_TEMPLATE_V2);
+    if (r2.ok) return r2;
+    const code = r2.error && r2.error.error && r2.error.error.code;
+    // 132001 not found/not approved, 132015 paused, 132016 disabled, 132000/132012 param mismatch.
+    if (![132000, 132001, 132012, 132015, 132016].includes(code)) return r2;
+  }
+  return sendConfirmWith(order, WA_TEMPLATE_NAME);
+}
+async function sendConfirmWith(order, templateName) {
   const params = [
     String(order.customer_name || 'عميلنا العزيز'),
     String(order.code || ''),
@@ -144,7 +157,7 @@ export async function sendConfirmTemplate(order = {}) {
       to: orderWaTo(order),
       type: 'template',
       template: {
-        name: WA_TEMPLATE_NAME,
+        name: templateName,
         language: { code: WA_TEMPLATE_LANG },
         components: [
           { type: 'body', parameters: params.map(text => ({ type: 'text', text })) },
@@ -155,8 +168,8 @@ export async function sendConfirmTemplate(order = {}) {
     }),
   });
   const data = await r.json().catch(() => null);
-  if (!r.ok) return { ok: false, error: data };
-  return { ok: true, msgId: data?.messages?.[0]?.id || null };
+  if (!r.ok) return { ok: false, error: data, template: templateName };
+  return { ok: true, msgId: data?.messages?.[0]?.id || null, template: templateName };
 }
 
 // Confirmation reminder — fired when the customer never answered the first

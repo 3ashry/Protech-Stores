@@ -87,6 +87,18 @@ const TEMPLATE_DEFS = [
     ],
   },
   {
+    // Same as order_confirmation + the shipping-cost notice (Dec 2026). Sent
+    // automatically once WhatsApp approves it; until then order_confirmation.
+    name: 'order_confirmation_v2', language: 'ar', category: 'UTILITY',
+    components: [
+      { type: 'BODY',
+        text: 'أهلاً يا {{1}} 😊\nشكراً لطلبك من Protech، طلبك وصلنا.\n\n*رقم الطلب:* {{2}}\n\n*المنتجات:* {{3}}\n\n*الإجمالي:* {{4}} جنيه شامل الشحن (الدفع عند الاستلام)\n\n*العنوان:* {{5}}\n\nللعلم 🙏 في حالة إلغاء الطلب بعد شحنه أو رفض استلامه من المندوب، بيتحمل العميل مصاريف الشحن. ولو وصلك منتج مختلف عن اللي طلبته أو فيه عيب، الشحن علينا بالكامل. لو حابب تعدّل أو تلغي، كلمنا قبل الشحن وهنساعدك فوراً.\n\nمن فضلك أكّد الطلب عشان نبدأ نجهزهولك 👇',
+        example: { body_text: [['محمد علي', 'PRO-10234', 'تيشيرت قطن × 2 — 700 ج.م ، بنطلون جينز × 1 — 550 ج.م', '1,250', 'الدقي، شارع التحرير، عمارة 12، الدور 3، الجيزة']] } },
+      { type: 'FOOTER', text: 'تقدر تفتح الشحنة وتعاينها قبل الدفع' },
+      { type: 'BUTTONS', buttons: CONFIRM_BTNS },
+    ],
+  },
+  {
     name: 'order_confirm_reminder', language: 'ar', category: 'UTILITY',
     components: [
       { type: 'BODY',
